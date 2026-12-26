@@ -1,0 +1,937 @@
+namespace zombie_game
+
+// web/template.html uses the same layout numbers.
+const PITCH: f32 = 20.0      // distance between street centres
+const BLOCKS: i64 = 20
+const EDGE: f32 = 400.0
+const MAPW: i64 = 400        // the wall map has one cell per unit
+const NAV: f32 = 2.0         // path cell size
+const NAVW: u64 = 204        // path cells per side, covering -4 to 404
+const CELL: f32 = 1.5        // crowd cell size
+const CELLW: u64 = 272
+const EMPTY: u32 = 4294967295
+const DEAD: f32 = -1000.0     // x and z of a zombie that has been shot
+
+// Slots in the game buffer shared with the page.
+const PX: u64 = 0
+const PZ: u64 = 1
+const MX: u64 = 2
+const MZ: u64 = 3
+const AX: u64 = 4            // aim direction
+const AZ: u64 = 5
+const FIRE: u64 = 6
+const HEALTH: u64 = 7
+const KILLS: u64 = 8
+const COOLDOWN: u64 = 9
+const TRACER: u64 = 10       // length of the last shot
+const AGE: u64 = 11          // seconds since the last shot
+const WEAPON: u64 = 12       // 0 rifle, 1 shotgun, 2 minigun, 3 rocket launcher
+const AMMO: u64 = 13
+const PICKUPS: u64 = 14      // how many pickups have been collected
+const LAST: u64 = 15         // kind of the latest one: 0 heart, otherwise a weapon number
+const AIMDIST: u64 = 16      // distance from the player to the mouse
+const BX: u64 = 20           // the boss: position, heading, health, state and charge timer
+const BZ: u64 = 21
+const BFX: u64 = 22
+const BFZ: u64 = 23
+const BHP: u64 = 24
+const BMAX: u64 = 25         // the page sets this for each level
+const BSTATE: u64 = 26       // 0 not here yet, 1 hunting you, 2 dead
+const BTIME: u64 = 27        // 0 to 4 walking, to 4.7 winding up, to 5.9 charging
+
+const PULSE: u64 = 28        // seconds since the stragglers were last checked
+const SEEN: u64 = 32         // where up to 20 stragglers were then: number plus one, x, z
+const LASTFEW: f32 = 20.0
+const SCENT: f32 = 75.0      // with fewer than this left, they all know where you are
+const RUSH: f32 = 0.5        // how much faster the horde is by the time it is all but gone
+
+const FLY: u64 = 96          // the page sets this while Space is held
+const FUEL: u64 = 97         // seconds of jet pack left
+const HEIGHT: u64 = 98       // 0 on the ground, 1 at flying height
+const SLEIGH: u64 = 99       // seconds the reindeer bomber has left
+const SX: u64 = 100          // where it is and which way it points
+const SZ: u64 = 101
+const BOMBX: u64 = 102       // where the falling bomb will land
+const BOMBZ: u64 = 103
+const BOMBT: u64 = 104       // seconds until it lands, 0 when none is falling
+const NEXT: u64 = 105        // seconds until the elf throws again
+const BOOMS: u64 = 106       // bombs that have gone off, and where the latest one did
+const BOOMX: u64 = 107
+const BOOMZ: u64 = 108
+const SDX: u64 = 109
+const SDZ: u64 = 110
+const FROMX: u64 = 111       // where the falling bomb was thrown from
+const FROMZ: u64 = 112
+const CALL: u64 = 113        // the page sets this when R is pressed
+const STOCK: u64 = 114       // 1 while the reindeer are waiting to be called
+
+fn unit(a: u64, b: u64) -> f32 {
+    (std.rand.splitmix_word(a, b) % 10000).to_f32() / 10000.0
+}
+
+// True inside a wall. The page fills in the map for each level.
+fn solid(walls: [u32], x: f32, z: f32) -> bool {
+    if x <= 0.0 || z <= 0.0 || x >= EDGE || z >= EDGE { return false }
+    walls[(z.to_i64() * MAPW + x.to_i64()).to_u64()] != 0
+}
+
+fn outside(x: f32, z: f32) -> bool {
+    x < -3.0 || z < -3.0 || x > EDGE + 3.0 || z > EDGE + 3.0
+}
+
+fn blocked(walls: [u32], x: f32, z: f32) -> bool {
+    outside(x, z) || solid(walls, x, z)
+}
+
+// Move from one coordinate toward another, no further than `most`.
+fn nudge(from: f32, to: f32, most: f32) -> f32 {
+    if to - from > most { from + most } else if from - to > most { from - most } else { to }
+}
+
+fn grid(pos: f32, size: f32, width: u64) -> u64 {
+    let k = ((pos + 4.0) / size).to_i64()
+    if k < 0 { 0 } else if k.to_u64() >= width { width - 1 } else { k.to_u64() }
+}
+
+fn reachable(walls: [u32], dist: [u32], x: f32, y: f32) -> bool {
+    !blocked(walls, x, y) && dist[grid(y, NAV, NAVW) * NAVW + grid(x, NAV, NAVW)] != EMPTY
+}
+
+// With the jet pack there is nothing in the way.
+fn sight(walls: [u32], game: [f32], ax: f32, az: f32, limit: f32) -> f32 {
+    if game[HEIGHT] > 0.0 { limit } else { wall(walls, game[PX], game[PZ], ax, az, limit) }
+}
+
+fn inside(v: f32) -> f32 {
+    if v < -3.0 { -3.0 } else if v > EDGE + 3.0 { EDGE + 3.0 } else { v }
+}
+
+// Walk, or fly while there is fuel. Santa never comes down inside a building.
+fn move_player(walls: [u32], dist: [u32], mut game: [f32], dt: f32) {
+    let thrust = game[FLY] > 0.0 && game[FUEL] > 0.0
+    if thrust {
+        game[FUEL] = if game[FUEL] > dt { game[FUEL] - dt } else { 0.0 }
+        game[HEIGHT] = nudge(game[HEIGHT], 1.0, 4.0 * dt)
+    }
+    let x = game[PX]
+    let y = game[PZ]
+    if thrust {
+        game[PX] = inside(x + game[MX] * 17.0 * dt)
+        game[PZ] = inside(y + game[MZ] * 17.0 * dt)
+        return
+    }
+    if game[HEIGHT] > 0.0 && !reachable(walls, dist, x, y) {
+        // Out of fuel over a roof: glide to the closest open ground.
+        for ring in 1..60 {
+            for side in 0..16 {
+                let turn = side.to_f32() * 0.3926991
+                let tx = x + turn.cos() * ring.to_f32()
+                let ty = y + turn.sin() * ring.to_f32()
+                if reachable(walls, dist, tx, ty) {
+                    game[PX] = nudge(x, tx, 14.0 * dt)
+                    game[PZ] = nudge(y, ty, 14.0 * dt)
+                    return
+                }
+            }
+        }
+        return
+    }
+    game[HEIGHT] = nudge(game[HEIGHT], 0.0, 3.0 * dt)
+    // One axis at a time, so walls can be slid along.
+    let nx = x + game[MX] * 11.0 * dt
+    if !blocked(walls, nx, y) { game[PX] = nx }
+    let nz = y + game[MZ] * 11.0 * dt
+    if !blocked(walls, game[PX], nz) { game[PZ] = nz }
+}
+
+// The reindeer circle Santa while the elf throws bombs at the thickest crowds.
+fn bomber(mut z: [f32], mut game: [f32], mut deaths: [f32], dt: f32, seed: u64) {
+    if game[BOMBT] > 0.0 {
+        game[BOMBT] = game[BOMBT] - dt
+        if game[BOMBT] <= 0.0 {
+            game[BOMBT] = 0.0
+            blast(mut z, mut game, mut deaths, game[BOMBX], game[BOMBZ])
+            game[BOOMX] = game[BOMBX]
+            game[BOOMZ] = game[BOMBZ]
+            game[BOOMS] = game[BOOMS] + 1.0
+        }
+    }
+    if game[SLEIGH] <= 0.0 { return }
+    game[SLEIGH] = game[SLEIGH] - dt
+    let flown = 9.0 - game[SLEIGH]
+    let swing = flown * 0.9
+    // Swoops in from far off, and climbs away at the end.
+    let far: f32 = 20.0
+    if flown < 1.5 { far += (1.5 - flown) * 40.0 }
+    if game[SLEIGH] < 1.0 { far += (1.0 - game[SLEIGH]) * 50.0 }
+    game[SX] = game[PX] + swing.cos() * far
+    game[SZ] = game[PZ] + swing.sin() * far
+    game[SDX] = -swing.sin()
+    game[SDZ] = swing.cos()
+
+    game[NEXT] = game[NEXT] - dt
+    if game[NEXT] > 0.0 || game[BOMBT] > 0.0 || flown < 1.0 { return }
+    let n = z.len() / 4
+    let best: u64 = 0
+    let tx: f32 = 0.0
+    let tz: f32 = 0.0
+    let looked: u64 = 0
+    for attempt in 0..400 {
+        if looked == 16 { break }
+        let i = std.rand.splitmix_word(seed, attempt) % n
+        let x = z[i * 4]
+        let y = z[i * 4 + 1]
+        if x == DEAD { continue }
+        let dx = x - game[PX]
+        let dy = y - game[PZ]
+        if dx * dx + dy * dy > 2500.0 { continue }
+        looked += 1
+        let crowd: u64 = 0
+        for j in 0..n {
+            let ex = z[j * 4] - x
+            let ey = z[j * 4 + 1] - y
+            if ex * ex + ey * ey < 36.0 { crowd += 1 }
+        }
+        if crowd > best {
+            best = crowd
+            tx = x
+            tz = y
+        }
+    }
+    // Nobody in the sample: aim for the boss, if he is about.
+    if best == 0 && game[BSTATE] == 1.0 {
+        best = 1
+        tx = game[BX]
+        tz = game[BZ]
+    }
+    if best == 0 { return }
+    game[BOMBX] = tx
+    game[BOMBZ] = tz
+    game[FROMX] = game[SX]
+    game[FROMZ] = game[SZ]
+    game[BOMBT] = 0.55
+    game[NEXT] = 0.6
+}
+
+// Put a zombie somewhere it can walk from, well away from the player.
+fn spawn(walls: [u32], dist: [u32], mut z: [f32], i: u64, seed: u64) {
+    let base = i * 4
+    z[base] = 200.0
+    z[base + 1] = 200.0
+    for attempt in 0..60 {
+        let x = unit(seed + attempt, i * 2) * EDGE
+        let y = unit(seed + attempt, i * 2 + 1) * EDGE
+        let far = (x - 200.0) * (x - 200.0) + (y - 200.0) * (y - 200.0) > 6400.0
+        if far && reachable(walls, dist, x, y) {
+            z[base] = x
+            z[base + 1] = y
+            break
+        }
+    }
+    let turn = unit(seed, i * 7 + 3) * 6.2831855
+    z[base + 2] = turn.cos()
+    z[base + 3] = turn.sin()
+}
+
+@export("zg_init")
+pub fn init(mut z: [f32], mut game: [f32], mut items: [f32], walls: [u32], mut dist: [u32], mut queue: [u32], seed: u32) {
+    game[PX] = 200.0
+    game[PZ] = 200.0
+    for k in 2..game.len() {
+        game[k] = 0.0
+    }
+    game[AX] = 1.0
+    game[HEALTH] = 100.0
+    game[AGE] = 1.0
+    find_paths(walls, mut dist, mut queue, 200.0, 200.0)
+    // The page chooses each pickup's kind. The first one waits next to the start.
+    for i in 0..items.len() / 4 {
+        place(walls, dist, mut items, i, seed.to_u64() + 5000)
+        items[i * 4 + 3] = 0.0
+    }
+    if items.len() >= 4 {
+        items[0] = 200.0
+        items[1] = 212.0
+    }
+    for i in 0..z.len() / 4 {
+        spawn(walls, dist, mut z, i, seed.to_u64())
+    }
+}
+
+// Breadth-first search outward from the player, so zombies can walk around buildings.
+fn find_paths(walls: [u32], mut dist: [u32], mut queue: [u32], px: f32, pz: f32) {
+    for k in 0..dist.len() {
+        dist[k] = EMPTY
+    }
+    let start = grid(pz, NAV, NAVW) * NAVW + grid(px, NAV, NAVW)
+    dist[start] = 0
+    queue[0] = start.to_u32()
+    let head: u64 = 0
+    let tail: u64 = 1
+    while head < tail {
+        let c = queue[head].to_u64()
+        head += 1
+        let cx = c % NAVW
+        let cz = c / NAVW
+        for side in 0..4 {
+            if (side == 0 && cx == 0) || (side == 1 && cx == NAVW - 1) || (side == 2 && cz == 0) || (side == 3 && cz == NAVW - 1) {
+                continue
+            }
+            let next = if side == 0 { c - 1 } else if side == 1 { c + 1 } else if side == 2 { c - NAVW } else { c + NAVW }
+            if dist[next] != EMPTY { continue }
+            let x = (next % NAVW).to_f32() * NAV - 3.0
+            let y = (next / NAVW).to_f32() * NAV - 3.0
+            if blocked(walls, x, y) { continue }
+            dist[next] = dist[c] + 1
+            queue[tail] = next.to_u32()
+            tail += 1
+        }
+    }
+}
+
+// Remove a zombie and remember where it fell, so the page can draw the splat.
+fn kill(mut z: [f32], mut game: [f32], mut deaths: [f32], i: u64) {
+    let slot = game[KILLS].to_u64() % (deaths.len() / 2)
+    deaths[slot * 2] = z[i * 4]
+    deaths[slot * 2 + 1] = z[i * 4 + 1]
+    z[i * 4] = DEAD
+    z[i * 4 + 1] = DEAD
+    game[KILLS] = game[KILLS] + 1.0
+}
+
+// How far a shot travels before it reaches a wall.
+fn wall(walls: [u32], px: f32, pz: f32, ax: f32, az: f32, limit: f32) -> f32 {
+    let range: f32 = 0.0
+    while range < limit && !solid(walls, px + ax * range, pz + az * range) {
+        range += 0.5
+    }
+    range
+}
+
+fn hurt_boss(mut game: [f32], damage: f32) {
+    game[BHP] = game[BHP] - damage
+    if game[BHP] <= 0.0 {
+        game[BHP] = 0.0
+        game[BSTATE] = 2.0
+    }
+}
+
+// How far along a shot the boss is, or -1 if the shot misses.
+fn boss_along(game: [f32], ax: f32, az: f32) -> f32 {
+    if game[BSTATE] != 1.0 { return -1.0 }
+    let dx = game[BX] - game[PX]
+    let dz = game[BZ] - game[PZ]
+    let off = dx * az - dz * ax
+    if off < -1.6 || off > 1.6 { return -1.0 }
+    dx * ax + dz * az
+}
+
+// Turn the boss toward the next square on the way to the player.
+fn steer_boss(dist: [u32], mut game: [f32]) {
+    let x = game[BX]
+    let y = game[BZ]
+    let cx = grid(x, NAV, NAVW)
+    let cz = grid(y, NAV, NAVW)
+    let at = cz * NAVW + cx
+    let tx = game[PX]
+    let ty = game[PZ]
+    if cx > 0 && cz > 0 && cx < NAVW - 1 && cz < NAVW - 1 && dist[at] > 2 {
+        let midx = cx.to_f32() * NAV - 3.0
+        let midz = cz.to_f32() * NAV - 3.0
+        let best = dist[at]
+        if dist[at - 1] < best { best = dist[at - 1]; tx = midx - NAV; ty = midz }
+        if dist[at + 1] < best { best = dist[at + 1]; tx = midx + NAV; ty = midz }
+        if dist[at - NAVW] < best { best = dist[at - NAVW]; tx = midx; ty = midz - NAV }
+        if dist[at + NAVW] < best { best = dist[at + NAVW]; tx = midx; ty = midz + NAV }
+    }
+    let dx = tx - x
+    let dy = ty - y
+    let len = (dx * dx + dy * dy).sqrt()
+    if len > 0.01 {
+        game[BFX] = dx / len
+        game[BFZ] = dy / len
+    }
+}
+
+fn boss_step(walls: [u32], dist: [u32], mut game: [f32], dt: f32, seed: u64) {
+    if game[BSTATE] == 0.0 {
+        // It steps out somewhere between 30 and 55 units from the player.
+        for attempt in 0..200 {
+            let turn = unit(seed + attempt, 11) * 6.2831855
+            let far = 30.0 + unit(seed + attempt, 12) * 25.0
+            let x = game[PX] + turn.cos() * far
+            let y = game[PZ] + turn.sin() * far
+            if reachable(walls, dist, x, y) {
+                game[BX] = x
+                game[BZ] = y
+                game[BHP] = game[BMAX]
+                game[BSTATE] = 1.0
+                game[BTIME] = 0.0
+                break
+            }
+        }
+        return
+    }
+    if game[BSTATE] != 1.0 { return }
+    let dx = game[PX] - game[BX]
+    let dz = game[PZ] - game[BZ]
+    let apart = (dx * dx + dz * dz).sqrt()
+    let before = game[BTIME]
+    game[BTIME] = before + dt
+    // Only wind up a charge when close enough for it to matter.
+    if before < 4.0 && game[BTIME] >= 4.0 && apart > 25.0 { game[BTIME] = 0.0 }
+    if game[BTIME] >= 5.9 { game[BTIME] = 0.0 }
+    let pace: f32 = 4.5
+    if game[BTIME] < 4.0 {
+        steer_boss(dist, mut game)
+    } else if game[BTIME] < 4.7 {
+        // Stands still and aims. The charge keeps this heading, so step aside.
+        pace = 0.0
+        if apart > 0.01 {
+            game[BFX] = dx / apart
+            game[BFZ] = dz / apart
+        }
+    } else {
+        pace = 17.0
+    }
+    if apart < 2.0 && game[BTIME] < 4.7 { pace = 0.0 }
+    let mx = game[BX] + game[BFX] * pace * dt
+    let my = game[BZ] + game[BFZ] * pace * dt
+    let bumped = false
+    let midx = grid(game[BX], NAV, NAVW).to_f32() * NAV - 3.0
+    let midz = grid(game[BZ], NAV, NAVW).to_f32() * NAV - 3.0
+    let hitx = blocked(walls, mx, game[BZ])
+    if !hitx { game[BX] = mx }
+    let hitz = blocked(walls, game[BX], my)
+    if !hitz { game[BZ] = my }
+    if hitx || hitz { bumped = true }
+    if pace > 0.0 && game[BTIME] < 4.0 {
+        if hitz {
+            let side = nudge(game[BX], midx, pace * dt)
+            if !blocked(walls, side, game[BZ]) { game[BX] = side }
+        }
+        if hitx {
+            let side = nudge(game[BZ], midz, pace * dt)
+            if !blocked(walls, game[BX], side) { game[BZ] = side }
+        }
+    }
+    if bumped && game[BTIME] >= 4.7 { game[BTIME] = 0.0 }
+    if apart < 2.4 && game[HEIGHT] <= 0.5 {
+        let bite: f32 = if game[BTIME] >= 4.7 { 45.0 } else { 18.0 }
+        game[HEALTH] = game[HEALTH] - bite * dt
+    }
+}
+
+// One bullet. It kills up to `pierce` zombies, closest first, and returns how far it got.
+fn bullet(walls: [u32], mut z: [f32], mut game: [f32], mut deaths: [f32], ax: f32, az: f32, limit: f32, pierce: u64) -> f32 {
+    let px = game[PX]
+    let pz = game[PZ]
+    let end = sight(walls, game, ax, az, limit)
+    for shot in 0..pierce {
+        let range = end
+        let hit: u64 = 0
+        let found = false
+        for i in 0..z.len() / 4 {
+            let dx = z[i * 4] - px
+            let dz = z[i * 4 + 1] - pz
+            let along = dx * ax + dz * az
+            let off = dx * az - dz * ax
+            if along > 0.0 && along < range && off > -0.6 && off < 0.6 {
+                range = along
+                hit = i
+                found = true
+            }
+        }
+        let big = boss_along(game, ax, az)
+        if big > 0.0 && big < range {
+            hurt_boss(mut game, 1.0)
+            return big
+        }
+        if !found { return end }
+        kill(mut z, mut game, mut deaths, hit)
+        if shot + 1 == pierce { return range }
+    }
+    end
+}
+
+fn blast(mut z: [f32], mut game: [f32], mut deaths: [f32], x: f32, y: f32) {
+    for i in 0..z.len() / 4 {
+        let dx = z[i * 4] - x
+        let dy = z[i * 4 + 1] - y
+        if dx * dx + dy * dy < 49.0 { kill(mut z, mut game, mut deaths, i) }
+    }
+    let bx = game[BX] - x
+    let by = game[BZ] - y
+    if game[BSTATE] == 1.0 && bx * bx + by * by < 72.0 { hurt_boss(mut game, 30.0) }
+}
+
+fn shoot(walls: [u32], mut z: [f32], mut game: [f32], mut deaths: [f32]) {
+    let ax = game[AX]
+    let az = game[AZ]
+    let weapon = game[WEAPON].to_i64()
+    game[AGE] = 0.0
+    if weapon == 1 {
+        // Shotgun: a fan of nine pellets.
+        game[COOLDOWN] = 0.4
+        for k in 0..9 {
+            let turn = (k.to_f32() - 4.0) * 0.065
+            let dx = ax * turn.cos() - az * turn.sin()
+            let dz = ax * turn.sin() + az * turn.cos()
+            let _ = bullet(walls, mut z, mut game, mut deaths, dx, dz, 30.0, 2)
+        }
+        game[TRACER] = sight(walls, game, ax, az, 30.0)
+    } else if weapon == 2 {
+        game[COOLDOWN] = 0.03
+        game[TRACER] = bullet(walls, mut z, mut game, mut deaths, ax, az, 80.0, 3)
+    } else if weapon == 3 {
+        // Rocket: arcs over the crowd and explodes where the mouse is, or at a wall.
+        game[COOLDOWN] = 0.7
+        let aimed = if game[AIMDIST] < 4.0 { 4.0 } else if game[AIMDIST] > 70.0 { 70.0 } else { game[AIMDIST] }
+        let range = sight(walls, game, ax, az, aimed)
+        blast(mut z, mut game, mut deaths, game[PX] + ax * range, game[PZ] + az * range)
+        game[TRACER] = range
+    } else {
+        game[COOLDOWN] = 0.09
+        game[TRACER] = bullet(walls, mut z, mut game, mut deaths, ax, az, 70.0, 1)
+    }
+    if weapon != 0 {
+        game[AMMO] = game[AMMO] - 1.0
+        if game[AMMO] <= 0.0 { game[WEAPON] = 0.0 }
+    }
+}
+
+// When only a few are left, any that are far off or have got nowhere come back nearby.
+fn gather(walls: [u32], dist: [u32], mut z: [f32], mut game: [f32], dt: f32, seed: u64) {
+    game[PULSE] = game[PULSE] + dt
+    if game[PULSE] < 4.0 { return }
+    game[PULSE] = 0.0
+    let px = game[PX]
+    let pz = game[PZ]
+    let found: u64 = 0
+    let now: Vec<f32> = Vec.filled(60, 0.0)
+    for i in 0..z.len() / 4 {
+        let x = z[i * 4]
+        let y = z[i * 4 + 1]
+        if x == DEAD || found == 20 { continue }
+        let away = (x - px) * (x - px) + (y - pz) * (y - pz)
+        let stuck = false
+        for k in 0..20 {
+            let at = SEEN + k * 3
+            if game[at] == (i + 1).to_f32() {
+                let dx = x - game[at + 1]
+                let dy = y - game[at + 2]
+                stuck = dx * dx + dy * dy < 9.0
+            }
+        }
+        if away > 2500.0 || (stuck && away > 36.0) {
+            // Just out of view, on a short walk back.
+            for attempt in 0..80 {
+                let turn = unit(seed + attempt, i * 3) * 6.2831855
+                let far = 40.0 + unit(seed + attempt, i * 3 + 1) * 10.0
+                let nx = px + turn.cos() * far
+                let ny = pz + turn.sin() * far
+                if reachable(walls, dist, nx, ny) && dist[grid(ny, NAV, NAVW) * NAVW + grid(nx, NAV, NAVW)] < 60 {
+                    z[i * 4] = nx
+                    z[i * 4 + 1] = ny
+                    break
+                }
+            }
+        }
+        now[found * 3] = (i + 1).to_f32()
+        now[found * 3 + 1] = z[i * 4]
+        now[found * 3 + 2] = z[i * 4 + 1]
+        found += 1
+    }
+    for k in 0..60 {
+        game[SEEN + k] = now[k]
+    }
+}
+
+// Each pickup is x, z, kind and the seconds until it reappears. They stay fairly near the start.
+fn place(walls: [u32], dist: [u32], mut items: [f32], i: u64, seed: u64) {
+    items[i * 4] = 212.0
+    items[i * 4 + 1] = 200.0
+    for attempt in 0..60 {
+        let x = 90.0 + unit(seed + attempt, i * 2) * 220.0
+        let y = 90.0 + unit(seed + attempt, i * 2 + 1) * 220.0
+        if reachable(walls, dist, x, y) {
+            items[i * 4] = x
+            items[i * 4 + 1] = y
+            break
+        }
+    }
+}
+
+fn collect(walls: [u32], dist: [u32], mut items: [f32], mut game: [f32], dt: f32, seed: u64) {
+    for i in 0..items.len() / 4 {
+        let base = i * 4
+        if items[base + 3] > 0.0 {
+            items[base + 3] = items[base + 3] - dt
+            continue
+        }
+        if game[HEIGHT] > 0.3 { continue }
+        let dx = items[base] - game[PX]
+        let dz = items[base + 1] - game[PZ]
+        if dx * dx + dz * dz > 3.2 { continue }
+        let kind = items[base + 2].to_i64()
+        if kind == 0 {
+            if game[HEALTH] >= 100.0 { continue }
+            game[HEALTH] = if game[HEALTH] > 75.0 { 100.0 } else { game[HEALTH] + 25.0 }
+        } else if kind == 4 {
+            game[FUEL] = 8.0
+        } else if kind == 5 {
+            game[STOCK] = 1.0
+        } else {
+            game[WEAPON] = items[base + 2]
+            game[AMMO] = if kind == 1 { 40.0 } else if kind == 2 { 300.0 } else { 12.0 }
+        }
+        game[PICKUPS] = game[PICKUPS] + 1.0
+        game[LAST] = items[base + 2]
+        place(walls, dist, mut items, i, seed + i)
+        items[base + 3] = if kind >= 4 { 120.0 } else { 45.0 }
+    }
+}
+
+@export("zg_step")
+pub fn step(mut z: [f32], mut game: [f32], mut dist: [u32], mut queue: [u32], mut heads: [u32], mut links: [u32], mut items: [f32], mut deaths: [f32], walls: [u32], dt: f32, tick: u32) {
+    if game[HEALTH] <= 0.0 { return }
+    let n = z.len() / 4
+
+    move_player(walls, dist, mut game, dt)
+    let flying = game[HEIGHT] > 0.5
+    let px = game[PX]
+    let pz = game[PZ]
+
+    // Over a roof there is no path to follow, so they keep heading for where he took off.
+    if tick % 8 == 0 && !blocked(walls, px, pz) { find_paths(walls, mut dist, mut queue, px, pz) }
+
+    collect(walls, dist, mut items, mut game, dt, tick.to_u64() + 77)
+
+    game[COOLDOWN] = game[COOLDOWN] - dt
+    game[AGE] = game[AGE] + dt
+    if game[FIRE] > 0.0 && game[COOLDOWN] <= 0.0 {
+        shoot(walls, mut z, mut game, mut deaths)
+    }
+    // The reindeer wait in their own slot until called.
+    if game[CALL] > 0.0 && game[STOCK] > 0.0 && game[SLEIGH] <= 0.0 {
+        game[STOCK] = 0.0
+        game[SLEIGH] = 9.0
+        game[NEXT] = 0.0
+    }
+    bomber(mut z, mut game, mut deaths, dt, tick.to_u64() + 8009)
+
+    // Killing the boss takes whatever is left of the horde with it.
+    if game[BSTATE] == 2.0 {
+        for i in 0..n {
+            if z[i * 4] != DEAD { kill(mut z, mut game, mut deaths, i) }
+        }
+    }
+    let few = n.to_f32() - game[KILLS] <= LASTFEW
+    let scent = n.to_f32() - game[KILLS] < SCENT
+    // Every kill makes the survivors a little faster.
+    let rush = 1.0 + RUSH * game[KILLS] / n.to_f32()
+    if few { gather(walls, dist, mut z, mut game, dt, tick.to_u64() + 4001) }
+
+    // The boss arrives when the horde is nearly done.
+    let tenth = n.to_f32() * 0.1
+    let hunt = n.to_f32() - game[KILLS] <= if tenth > 20.0 { tenth } else { 20.0 }
+    if hunt { boss_step(walls, dist, mut game, dt, tick.to_u64() + 991) }
+
+    // Sort zombies into crowd cells so each one only checks its neighbours.
+    for k in 0..heads.len() {
+        heads[k] = EMPTY
+    }
+    for i in 0..n {
+        if z[i * 4] == DEAD { continue }
+        let c = grid(z[i * 4 + 1], CELL, CELLW) * CELLW + grid(z[i * 4], CELL, CELLW)
+        links[i] = heads[c]
+        heads[c] = i.to_u32()
+    }
+
+    let bites: u64 = 0
+    // Once only a few are left, they all come looking for you.
+    for i in 0..n {
+        let base = i * 4
+        let x = z[base]
+        let y = z[base + 1]
+        if x == DEAD { continue }
+        let fx = z[base + 2]
+        let fz = z[base + 3]
+
+        // Chase if a short enough path leads to the player, otherwise wander.
+        let cx = grid(x, NAV, NAVW)
+        let cz = grid(y, NAV, NAVW)
+        let at = cz * NAVW + cx
+        let inner = cx > 0 && cz > 0 && cx < NAVW - 1 && cz < NAVW - 1
+        let here = dist[at]
+        // Right beside a wall, its own cell has no path. Borrow one from a neighbour.
+        if here == EMPTY && inner {
+            let near = EMPTY
+            if dist[at - 1] < near { near = dist[at - 1] }
+            if dist[at + 1] < near { near = dist[at + 1] }
+            if dist[at - NAVW] < near { near = dist[at - NAVW] }
+            if dist[at + NAVW] < near { near = dist[at + NAVW] }
+            if near != EMPTY { here = near + 1 }
+        }
+        let chasing = here < 70 || ((hunt || scent) && here != EMPTY)
+        let pace: f32 = 1.5
+        if chasing {
+            pace = 3.0 + (i % 40).to_f32() * 0.1
+            let tx = px
+            let ty = pz
+            if here > 2 && inner {
+                // Head for the middle of the next cell, so corners get rounded instead of pushed into.
+                let midx = cx.to_f32() * NAV - 3.0
+                let midz = cz.to_f32() * NAV - 3.0
+                let best = here
+                if dist[at - 1] < best { best = dist[at - 1]; tx = midx - NAV; ty = midz }
+                if dist[at + 1] < best { best = dist[at + 1]; tx = midx + NAV; ty = midz }
+                if dist[at - NAVW] < best { best = dist[at - NAVW]; tx = midx; ty = midz - NAV }
+                if dist[at + NAVW] < best { best = dist[at + NAVW]; tx = midx; ty = midz + NAV }
+            }
+            let dx = tx - x
+            let dy = ty - y
+            let len = (dx * dx + dy * dy).sqrt()
+            if len > 0.01 {
+                fx = dx / len
+                fz = dy / len
+            }
+        }
+
+        pace = pace * rush
+        // The last ones sprint, unless they are already faster than that.
+        if chasing && few {
+            let sprint = 8.0 + (i % 10).to_f32() * 0.1
+            if pace < sprint { pace = sprint }
+        }
+
+        // Shove away from up to 8 neighbours.
+        let sx: f32 = 0.0
+        let sz: f32 = 0.0
+        let gx = grid(x, CELL, CELLW)
+        let gz = grid(y, CELL, CELLW)
+        let seen: u64 = 0
+        for row in 0..3 {
+            for col in 0..3 {
+                if gx + col < 1 || gz + row < 1 || gx + col > CELLW || gz + row > CELLW { continue }
+                let other = heads[(gz + row - 1) * CELLW + gx + col - 1]
+                while other != EMPTY && seen < 8 {
+                    let j = other.to_u64()
+                    if j != i {
+                        let dx = x - z[j * 4]
+                        let dy = y - z[j * 4 + 1]
+                        let d2 = dx * dx + dy * dy
+                        if d2 < 1.0 && d2 > 0.0001 {
+                            sx += dx * (1.0 - d2)
+                            sz += dy * (1.0 - d2)
+                        }
+                        seen += 1
+                    }
+                    other = links[j]
+                }
+            }
+        }
+
+        let pdx = x - px
+        let pdz = y - pz
+        let touching = !flying && pdx * pdx + pdz * pdz < 1.7
+        if touching {
+            bites += 1
+            pace = 0.0
+        }
+
+        // Neighbours may push sideways, but push back only gently, so lanes don't jam solid.
+        let against = sx * fx + sz * fz
+        if against < 0.0 && pace > 0.0 {
+            sx = sx - fx * against * 0.75
+            sz = sz - fz * against * 0.75
+        }
+        let mx = x + (fx * pace + sx * 4.0) * dt
+        let my = y + (fz * pace + sz * 4.0) * dt
+        let bumped = false
+        let hitx = blocked(walls, mx, y)
+        if !hitx { x = mx }
+        let hitz = blocked(walls, x, my)
+        if !hitz { y = my }
+        if hitx || hitz { bumped = true }
+        // Caught on a corner: line up with the middle of the path cell to get round it.
+        if chasing && pace > 0.0 {
+            if hitz {
+                let side = nudge(x, cx.to_f32() * NAV - 3.0, pace * dt)
+                if !blocked(walls, side, y) { x = side }
+            }
+            if hitx {
+                let side = nudge(y, cz.to_f32() * NAV - 3.0, pace * dt)
+                if !blocked(walls, x, side) { y = side }
+            }
+        }
+        if bumped && !chasing {
+            let turn = unit(tick.to_u64(), i) * 6.2831855
+            fx = turn.cos()
+            fz = turn.sin()
+        }
+        z[base] = x
+        z[base + 1] = y
+        z[base + 2] = fx
+        z[base + 3] = fz
+    }
+
+    // A crowd hurts more than one zombie, up to a limit.
+    let biting = if bites > 5 { 5 } else { bites }
+    game[HEALTH] = game[HEALTH] - biting.to_f32() * 8.0 * dt
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("Run build.ps1, then open zombie_game.html\n")?
+}
+
+// A plain grid of blocks for the tests.
+fn test_map() -> Vec<u32> {
+    let walls: Vec<u32> = Vec.filled(160000, 0)
+    for k in 0..160000 {
+        let x = k % 400 % 20
+        let y = k / 400 % 20
+        if x >= 4 && x < 16 && y >= 4 && y < 16 { walls[k] = 1 }
+    }
+    walls
+}
+
+test "zombies hunt the player and bullets kill them" {
+    let walls = test_map()
+    let z: Vec<f32> = Vec.filled(8000, 0.0)
+    let game: Vec<f32> = Vec.filled(128, 0.0)
+    let items: Vec<f32> = Vec.filled(32, 0.0)
+    let deaths: Vec<f32> = Vec.filled(600, 0.0)
+    let dist: Vec<u32> = Vec.filled(41616, 0)
+    let queue: Vec<u32> = Vec.filled(41616, 0)
+    let heads: Vec<u32> = Vec.filled(73984, 0)
+    let links: Vec<u32> = Vec.filled(2000, 0)
+    init(mut z, mut game, mut items, walls, mut dist, mut queue, 1)
+    for i in 0..2000 {
+        assert !blocked(walls, z[i * 4], z[i * 4 + 1])
+        let dx = z[i * 4] - 200.0
+        let dz = z[i * 4 + 1] - 200.0
+        assert dx * dx + dz * dz >= 6400.0
+    }
+    game[FIRE] = 1.0
+    for t in 0..1800 {
+        step(mut z, mut game, mut dist, mut queue, mut heads, mut links, mut items, mut deaths, walls, 0.033, t.to_u32())
+    }
+    assert game[KILLS] > 0.0
+    assert game[HEALTH] < 100.0
+}
+
+test "pickups give weapons, and a rocket lands where aimed" {
+    let walls = test_map()
+    let z: Vec<f32> = Vec.filled(4, 0.0)
+    let game: Vec<f32> = Vec.filled(128, 0.0)
+    let items: Vec<f32> = Vec.filled(8, 0.0)
+    let deaths: Vec<f32> = Vec.filled(600, 0.0)
+    let dist: Vec<u32> = Vec.filled(41616, 0)
+    let queue: Vec<u32> = Vec.filled(41616, 0)
+    items[2] = 3.0
+    init(mut z, mut game, mut items, walls, mut dist, mut queue, 1)
+    game[PZ] = 212.0
+    collect(walls, dist, mut items, mut game, 0.016, 1)
+    assert game[WEAPON] == 3.0 && game[AMMO] == 12.0
+    game[PZ] = 200.0      // back onto an open street
+    z[0] = 220.0
+    z[1] = 203.0
+    game[AIMDIST] = 20.0
+    shoot(walls, mut z, mut game, mut deaths)
+    assert game[KILLS] == 1.0 && game[AMMO] == 11.0
+}
+
+test "the boss arrives at the end, chases you, and can be shot dead" {
+    let walls = test_map()
+    let z: Vec<f32> = Vec.filled(4, 0.0)
+    let game: Vec<f32> = Vec.filled(128, 0.0)
+    let items: Vec<f32> = Vec.filled(8, 0.0)
+    let deaths: Vec<f32> = Vec.filled(600, 0.0)
+    let dist: Vec<u32> = Vec.filled(41616, 0)
+    let queue: Vec<u32> = Vec.filled(41616, 0)
+    let heads: Vec<u32> = Vec.filled(73984, 0)
+    let links: Vec<u32> = Vec.filled(1, 0)
+    init(mut z, mut game, mut items, walls, mut dist, mut queue, 1)
+    z[0] = DEAD
+    z[1] = DEAD
+    game[KILLS] = 1.0
+    game[BMAX] = 100.0
+    step(mut z, mut game, mut dist, mut queue, mut heads, mut links, mut items, mut deaths, walls, 0.033, 0)
+    assert game[BSTATE] == 1.0 && game[BHP] == 100.0
+    for t in 1..900 {
+        step(mut z, mut game, mut dist, mut queue, mut heads, mut links, mut items, mut deaths, walls, 0.033, t.to_u32())
+    }
+    assert game[HEALTH] < 100.0
+    game[BX] = game[PX] + 6.0
+    game[BZ] = game[PZ]
+    game[AX] = 1.0
+    game[AZ] = 0.0
+    for shot in 0..100 {
+        shoot(walls, mut z, mut game, mut deaths)
+    }
+    assert game[BSTATE] == 2.0 && game[BHP] == 0.0
+}
+
+test "stragglers come back to you, and the boss takes the rest with him" {
+    let walls = test_map()
+    let z: Vec<f32> = Vec.filled(12, 0.0)
+    let game: Vec<f32> = Vec.filled(128, 0.0)
+    let items: Vec<f32> = Vec.filled(8, 0.0)
+    let deaths: Vec<f32> = Vec.filled(600, 0.0)
+    let dist: Vec<u32> = Vec.filled(41616, 0)
+    let queue: Vec<u32> = Vec.filled(41616, 0)
+    let heads: Vec<u32> = Vec.filled(73984, 0)
+    let links: Vec<u32> = Vec.filled(3, 0)
+    init(mut z, mut game, mut items, walls, mut dist, mut queue, 1)
+    z[0] = 380.0
+    z[1] = 380.0
+    gather(walls, dist, mut z, mut game, 5.0, 7)
+    let dx = z[0] - game[PX]
+    let dz = z[1] - game[PZ]
+    assert dx * dx + dz * dz < 2700.0 && dx * dx + dz * dz > 1500.0
+    game[BSTATE] = 2.0
+    step(mut z, mut game, mut dist, mut queue, mut heads, mut links, mut items, mut deaths, walls, 0.033, 1)
+    assert game[KILLS] == 3.0 && z[0] == DEAD && z[8] == DEAD
+}
+
+test "the jet pack crosses a building and lands outside it" {
+    let walls = test_map()
+    let game: Vec<f32> = Vec.filled(128, 0.0)
+    let z: Vec<f32> = Vec.filled(4, 0.0)
+    let items: Vec<f32> = Vec.filled(8, 0.0)
+    let dist: Vec<u32> = Vec.filled(41616, 0)
+    let queue: Vec<u32> = Vec.filled(41616, 0)
+    init(mut z, mut game, mut items, walls, mut dist, mut queue, 1)
+    game[FUEL] = 0.6
+    game[FLY] = 1.0
+    game[MX] = 1.0
+    game[MZ] = 1.0
+    for t in 0..18 {
+        move_player(walls, dist, mut game, 0.033)
+    }
+    assert blocked(walls, game[PX], game[PZ]) && game[HEIGHT] == 1.0
+    game[MX] = 0.0
+    game[MZ] = 0.0
+    for t in 0..150 {
+        move_player(walls, dist, mut game, 0.033)
+    }
+    assert !blocked(walls, game[PX], game[PZ]) && game[HEIGHT] == 0.0 && game[FUEL] == 0.0
+}
+
+test "the reindeer bomber hits the crowd" {
+    let game: Vec<f32> = Vec.filled(128, 0.0)
+    let z: Vec<f32> = Vec.filled(40, 0.0)
+    let deaths: Vec<f32> = Vec.filled(600, 0.0)
+    game[PX] = 200.0
+    game[PZ] = 200.0
+    for i in 0..10 {
+        z[i * 4] = 220.0
+        z[i * 4 + 1] = 200.0 + i.to_f32() * 0.1
+    }
+    game[SLEIGH] = 9.0
+    for t in 0..330 {
+        bomber(mut z, mut game, mut deaths, 0.033, t)
+    }
+    assert game[KILLS] == 10.0 && game[BOOMS] >= 1.0 && game[SLEIGH] <= 0.0
+}

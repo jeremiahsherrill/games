@@ -1,0 +1,6 @@
+Package {
+    name: "zombie_game"
+    version: "0.1.0"
+    entry: "zombie_game.main"
+    ffi: Ffi { symbols: ["zg_init", "zg_step"] }
+}
