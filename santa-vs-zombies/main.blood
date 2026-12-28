@@ -42,7 +42,6 @@ const BTIME: u64 = 27        // 0 to 4 walking, to 4.7 winding up, to 5.9 chargi
 const PULSE: u64 = 28        // seconds since the stragglers were last checked
 const SEEN: u64 = 32         // where up to 20 stragglers were then: number plus one, x, z
 const LASTFEW: f32 = 20.0
-const SCENT: f32 = 75.0      // with fewer than this left, they all know where you are
 const RUSH: f32 = 0.5        // how much faster the horde is by the time it is all but gone
 
 const FLY: u64 = 96          // the page sets this while Space is held
@@ -64,6 +63,14 @@ const FROMX: u64 = 111       // where the falling bomb was thrown from
 const FROMZ: u64 = 112
 const CALL: u64 = 113        // the page sets this when R is pressed
 const STOCK: u64 = 114       // 1 while the reindeer are waiting to be called
+const CROWD: u64 = 115       // the page sets how many should be after you at once, 0 for no packs
+const WAIT: u64 = 116        // seconds until another pack may come
+const VSIN: u64 = 117        // the page's camera: sine and cosine of its turn, how far
+const VCOS: u64 = 118        // back and up it is from the player, and the screen's shape
+const VBACK: u64 = 119
+const VUP: u64 = 120
+const VWIDE: u64 = 121
+const CHASE: u32 = 70        // zombies this many path cells away or closer come after you
 
 fn unit(a: u64, b: u64) -> f32 {
     (std.rand.splitmix_word(a, b) % 10000).to_f32() / 10000.0
@@ -547,6 +554,90 @@ fn gather(walls: [u32], dist: [u32], mut z: [f32], mut game: [f32], dt: f32, see
     }
 }
 
+// Whether a spot on the ground is on screen, give or take a small margin.
+fn in_view(game: [f32], x: f32, y: f32) -> bool {
+    if game[VWIDE] <= 0.0 { return false }
+    let back = game[VBACK]
+    let up = game[VUP]
+    let len = (back * back + up * up).sqrt()
+    let dx = x - game[PX]
+    let dy = y - game[PZ]
+    let right = dx * game[VCOS] - dy * game[VSIN]
+    let toward = dx * game[VSIN] + dy * game[VCOS] - back
+    let depth = (up * (up - 1.0) - back * toward) / len
+    let high = (back * (1.0 - up) - up * toward) / len
+    let tall = depth * 0.5463 * 1.12
+    let wide = tall * game[VWIDE]
+    depth > 0.0 && right > -wide && right < wide && high > -tall && high < tall
+}
+
+fn path_length(dist: [u32], x: f32, y: f32) -> u32 {
+    dist[grid(y, NAV, NAVW) * NAVW + grid(x, NAV, NAVW)]
+}
+
+// When too few are after the player, bring a pack of far-off wanderers to just out of view.
+fn packs(walls: [u32], dist: [u32], mut z: [f32], mut game: [f32], dt: f32, seed: u64) {
+    if game[CROWD] <= 0.0 { return }
+    if game[WAIT] > 0.0 {
+        game[WAIT] = game[WAIT] - dt
+        return
+    }
+    let n = z.len() / 4
+    let near: f32 = 0.0
+    for i in 0..n {
+        if z[i * 4] != DEAD && path_length(dist, z[i * 4], z[i * 4 + 1]) < CHASE { near += 1.0 }
+    }
+    let size = game[CROWD] - near
+    if size <= 0.0 { return }
+    if size < 8.0 { size = 8.0 }
+    let most = if game[CROWD] > 42.0 { game[CROWD] / 3.0 } else { 14.0 }
+    if size > most { size = most }
+
+    // The whole pack comes from one direction. If the camera sees everything, settle for far away.
+    let found = false
+    let hidden = false
+    let cx: f32 = 0.0
+    let cy: f32 = 0.0
+    for attempt in 0..120 {
+        let turn = unit(seed + attempt, 21) * 6.2831855
+        let far = 40.0 + unit(seed + attempt, 22) * 50.0
+        let x = game[PX] + turn.cos() * far
+        let y = game[PZ] + turn.sin() * far
+        if !reachable(walls, dist, x, y) || path_length(dist, x, y) >= CHASE - 8 { continue }
+        let seen = in_view(game, x, y)
+        if seen && (found || far < 75.0) { continue }
+        found = true
+        cx = x
+        cy = y
+        if !seen {
+            hidden = true
+            break
+        }
+    }
+    if !found { return }
+
+    let moved: f32 = 0.0
+    let first = std.rand.splitmix_word(seed, 23) % n
+    for k in 0..n {
+        if moved >= size { break }
+        let i = (first + k) % n
+        let x = z[i * 4]
+        let y = z[i * 4 + 1]
+        if x == DEAD || path_length(dist, x, y) < CHASE || in_view(game, x, y) { continue }
+        for attempt in 0..12 {
+            let nx = cx + unit(seed + attempt, i * 2 + 31) * 14.0 - 7.0
+            let ny = cy + unit(seed + attempt, i * 2 + 32) * 14.0 - 7.0
+            if !reachable(walls, dist, nx, ny) || path_length(dist, nx, ny) >= CHASE { continue }
+            if hidden && in_view(game, nx, ny) { continue }
+            z[i * 4] = nx
+            z[i * 4 + 1] = ny
+            moved += 1.0
+            break
+        }
+    }
+    if moved > 0.0 { game[WAIT] = 4.0 }
+}
+
 // Each pickup is x, z, kind and the seconds until it reappears. They stay fairly near the start.
 fn place(walls: [u32], dist: [u32], mut items: [f32], i: u64, seed: u64) {
     items[i * 4] = 212.0
@@ -627,10 +718,9 @@ pub fn step(mut z: [f32], mut game: [f32], mut dist: [u32], mut queue: [u32], mu
         }
     }
     let few = n.to_f32() - game[KILLS] <= LASTFEW
-    let scent = n.to_f32() - game[KILLS] < SCENT
     // Every kill makes the survivors a little faster.
     let rush = 1.0 + RUSH * game[KILLS] / n.to_f32()
-    if few { gather(walls, dist, mut z, mut game, dt, tick.to_u64() + 4001) }
+    if few { gather(walls, dist, mut z, mut game, dt, tick.to_u64() + 4001) } else { packs(walls, dist, mut z, mut game, dt, tick.to_u64() * 131 + 6007) }
 
     // The boss arrives when the horde is nearly done.
     let tenth = n.to_f32() * 0.1
@@ -673,7 +763,7 @@ pub fn step(mut z: [f32], mut game: [f32], mut dist: [u32], mut queue: [u32], mu
             if dist[at + NAVW] < near { near = dist[at + NAVW] }
             if near != EMPTY { here = near + 1 }
         }
-        let chasing = here < 70 || ((hunt || scent) && here != EMPTY)
+        let chasing = here < CHASE || (hunt && here != EMPTY)
         let pace: f32 = 1.5
         if chasing {
             pace = 3.0 + (i % 40).to_f32() * 0.1
@@ -934,4 +1024,38 @@ test "the reindeer bomber hits the crowd" {
         bomber(mut z, mut game, mut deaths, 0.033, t)
     }
     assert game[KILLS] == 10.0 && game[BOOMS] >= 1.0 && game[SLEIGH] <= 0.0
+}
+
+test "a pack comes from out of view, then there is a pause" {
+    let walls = test_map()
+    let z: Vec<f32> = Vec.filled(400, 0.0)
+    let game: Vec<f32> = Vec.filled(128, 0.0)
+    let items: Vec<f32> = Vec.filled(8, 0.0)
+    let dist: Vec<u32> = Vec.filled(41616, 0)
+    let queue: Vec<u32> = Vec.filled(41616, 0)
+    init(mut z, mut game, mut items, walls, mut dist, mut queue, 1)
+    for i in 0..100 {
+        z[i * 4] = 2.0
+        z[i * 4 + 1] = 2.0
+    }
+    game[CROWD] = 25.0
+    game[VCOS] = 1.0
+    game[VBACK] = 26.0
+    game[VUP] = 37.0
+    game[VWIDE] = 1.8
+    assert in_view(game, 200.0, 200.0) && in_view(game, 200.0, 170.0) && !in_view(game, 200.0, 235.0)
+    packs(walls, dist, mut z, mut game, 0.033, 5)
+    let came: u64 = 0
+    for i in 0..100 {
+        if z[i * 4] == 2.0 { continue }
+        came += 1
+        assert reachable(walls, dist, z[i * 4], z[i * 4 + 1]) && !in_view(game, z[i * 4], z[i * 4 + 1])
+    }
+    assert came >= 8 && came <= 14 && game[WAIT] > 0.0
+    packs(walls, dist, mut z, mut game, 0.033, 6)
+    let after: u64 = 0
+    for i in 0..100 {
+        if z[i * 4] != 2.0 { after += 1 }
+    }
+    assert after == came
 }

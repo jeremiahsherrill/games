@@ -891,25 +891,28 @@ async function main() {
     m.fillStyle = '#fff'; m.beginPath(); m.moveTo(14, 0); m.lineTo(-8, -8); m.lineTo(-8, 8); m.fill(); m.restore();
   }
 
-  let won = 0, smelt = false, warned = false, callNow = false;
-  let level = 1, startLevel = 1, custom = 0, count = 250, tick = 0, seed2 = 1;
+  let won = 0, warned = false, callNow = false;
+  let level = 1, startLevel = 1, custom = 0, count = 100, tick = 0, seed2 = 1;
   let houses, buildings, scenery, theme = 0, elapsed = 0, itemSlots = 0;
-  let carry = {health: 100, weapon: 0, ammo: 0};
+  // A new game on level 1 starts with a full shotgun.
+  const kit = n => n === 1 ? {health: 100, weapon: 1, ammo: 40} : {health: 100, weapon: 0, ammo: 0};
+  let carry = kit(1);
   const clock = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
-  const best = n => { try { return +localStorage.getItem('santa_best_' + n) || 0; } catch { return 0; } };
+  const best = n => { try { return +localStorage.getItem('santa_best2_' + n) || 0; } catch { return 0; } };
   const reset = () => {
     const map = buildLevel(level);
     ({houses, buildings, scenery, theme} = map);
-    count = custom || level * 250;
+    count = custom || 25 + 75 * level;
     new Uint32Array(blood.memory.buffer, wallsPtr, 160000).set(map.walls);
     const kinds = pickupsFor(level), items = new Float32Array(blood.memory.buffer, itemsPtr, 320);
     items.fill(0); kinds.forEach((kind, i) => items[i * 4 + 2] = kind); itemSlots = kinds.length * 4;
     blood.zg_init(ptr, count * 4, gamePtr, 128, itemsPtr, itemSlots, wallsPtr, 160000, dist, FIELD, queue, FIELD, seed2++);
     const g = game();
+    g[115] = 13 + 12 * level;      // how many should be after you at once: the main difficulty setting
     g[25] = 80 + 70 * level; bossSeen = 0;
     g[97] = carry.fuel || 0; g[114] = carry.stock || 0;
     g[7] = carry.health; g[12] = carry.weapon; g[13] = carry.ammo;
-    seenPickups = 0; boom.age = 1; elapsed = 0; won = 0; smelt = warned = false; bits = []; shake = pain = seenBefore = bossBefore = lastCharge = booms = sleighUp = 0;
+    seenPickups = 0; boom.age = 1; elapsed = 0; won = 0; warned = false; bits = []; shake = pain = seenBefore = bossBefore = lastCharge = booms = sleighUp = 0;
     splatNext = splatCount = lastKills = 0;
   };
   let state = 'title', returnTo = 'title', before = '';
@@ -932,7 +935,7 @@ async function main() {
     $('start').hidden = next === 'settings';
     $('settings').hidden = next === 'settings' || next === 'exited';
   }
-  function campaign() { level = startLevel; carry = {health: 100, weapon: 0, ammo: 0}; reset(); show('playing'); }
+  function campaign() { level = startLevel; carry = kit(startLevel); reset(); show('playing'); }
   function retry() { reset(); show('playing'); }
   function nextLevel() {
     const g = game();
@@ -940,7 +943,7 @@ async function main() {
     level++; reset(); show('playing');
   }
   function finish() {
-    if (!custom && (!best(level) || elapsed < best(level))) { try { localStorage.setItem('santa_best_' + level, elapsed); } catch {} }
+    if (!custom && (!best(level) || elapsed < best(level))) { try { localStorage.setItem('santa_best2_' + level, elapsed); } catch {} }
     show(level >= 8 ? 'won' : 'cleared');
   }
   $('start').onclick = e => {
@@ -964,7 +967,7 @@ async function main() {
   $('slider').oninput = $('start-level').oninput = labels;
   $('back').onclick = e => {
     e.target.blur(); startLevel = +$('start-level').value; custom = +$('slider').value;
-    if (`${startLevel} ${custom}` !== before) { level = startLevel; carry = {health: 100, weapon: 0, ammo: 0}; reset(); show('title'); }
+    if (`${startLevel} ${custom}` !== before) { level = startLevel; carry = kit(startLevel); reset(); show('title'); }
     else show(returnTo);
   };
 
@@ -1034,6 +1037,8 @@ async function main() {
       g[3] = (-Math.cos(yaw) * ahead - Math.sin(yaw) * side) / len;
       const dir = aim(); if (dir) { g[4] = dir[0]; g[5] = dir[1]; g[16] = dir[2]; }
       g[6] = firing ? 1 : 0;
+      // the camera, so packs can arrive out of view
+      g[117] = Math.sin(yaw); g[118] = Math.cos(yaw); g[119] = dist3 * Math.cos(pitch); g[120] = dist3 * Math.sin(pitch); g[121] = canvas.clientWidth / canvas.clientHeight;
       g[96] = keys.Space ? 1 : 0; g[113] = callNow ? 1 : 0; callNow = false;
       const t0 = performance.now();
       const weaponBefore = g[12], healthBefore = g[7], killsBefore = g[8];
@@ -1120,8 +1125,6 @@ async function main() {
     $('level').textContent = `Level ${level}: ${LAYOUTS[(level - 1) % LAYOUTS.length].name}, ${clock(elapsed)}`;
     if (s[7] <= 0 && state === 'playing') show('over');
     else if (s[8] >= count && s[26] === 2 && state === 'playing' && (won += dt) > 1.8) finish();   // a moment to watch them drop
-    const scent = count - s[8] < 75 && count - s[8] > 20;    // 75 matches SCENT in main.blood
-    if (scent && !smelt && state === 'playing') { smelt = true; toast('They have your scent!'); }
     const few = count - s[8] <= 20 && count > s[8];
     if (few && !warned && state === 'playing') { warned = true; toast('Last few, here they come!'); }
     $('bossbar').hidden = !(s[26] === 1 && state === 'playing');
