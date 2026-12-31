@@ -64,11 +64,11 @@ export class Hero{
     opt.local=true;this.scarf=new THREE.Mesh(geo,fem?mat(c.hair,{rough:.55,dbl:1,grime:.3,glow:c.hair,gi:.25,rim:.9}):mat(c.scarf,{rough:.8,dbl:1,grime:.2,glow:c.scarf,gi:.3,rim:.5}));opt.local=false;this.scarf.frustumCulled=false;this.scarf.castShadow=true;scene.add(this.scarf);
     this.phase=0;this.aim=0;this.lean=0;this.crouch=0;this.kick=0;this.muzzle=V(0,0);this.reset=true}
   // s: x y face aim ground vx vy prone dodge(0..1 or -1) firing
-  pose(s,dt,time){const g=this.g;g.position.set(s.x,s.y,.3);g.scale.x=s.face;const k=1-Math.exp(-dt*22),run=s.ground&&Math.abs(s.vx)>.5&&!s.prone;
-    this.aim+=(s.aim-this.aim)*(1-Math.exp(-dt*38));this.crouch+=((s.prone?1:0)-this.crouch)*k;this.kick*=Math.exp(-dt*22);
+  pose(s,dt,time){const g=this.g,up=s.grav<0?-1:1;this.up=(this.up??1)+(up-(this.up??1))*(1-Math.exp(-dt*16));if(this.reset)this.up=up;const sy=s.y+(up<0?1.7:0)+(this.up-up)*(up<0?-.85:.85)*-up;g.position.set(s.x,sy,.3);g.scale.x=s.face;g.scale.y=Math.abs(this.up)<.15?.15*up:this.up;const k=1-Math.exp(-dt*22),run=s.ground&&Math.abs(s.vx)>.5&&!s.prone;
+    this.aim+=(s.aim*up-this.aim)*(1-Math.exp(-dt*38));this.crouch+=((s.prone?1:0)-this.crouch)*k;this.kick*=Math.exp(-dt*22);
     let hipY=.93,lean=0,feet;const dir=Math.sign(s.vx)*s.face||1;
     if(run){this.phase+=dt*Math.abs(s.vx)*2.75*dir;hipY=.88+.05*Math.abs(Math.cos(this.phase));lean=.2*dir;feet=runFeet(this.phase)}
-    else if(!s.ground){const u=Math.max(-1,Math.min(1,s.vy/12));lean=.16;hipY=.95;feet=[[.36,.38+.18*u,-.35],[-.34+.1*u,.22-.1*u,-.7]]}
+    else if(!s.ground){const u=Math.max(-1,Math.min(1,s.vy*up/12));lean=.16;hipY=.95;feet=[[.36,.38+.18*u,-.35],[-.34+.1*u,.22-.1*u,-.7]]}
     else{hipY=.915+.008*Math.sin(time*3);lean=.03;feet=[[.2,.1,0],[-.3,.1,0]];this.phase=0}
     const c=this.crouch;if(c>.01){hipY+=(.2-hipY)*c;lean+=(1.42-lean)*c;const p=[[-.72,.14,-1.4],[-.9,.12,-1.4]];feet=feet.map((f,i)=>f.map((v,j)=>v+(p[i][j]-v)*c))}
     if(s.dodge>=0){hipY=.6;lean=.75;feet=[[.55,.12,.1],[-.35,.16,-.6]]}
@@ -81,8 +81,8 @@ export class Hero{
     const d=V(Math.cos(a),Math.sin(a)),n=V(-d.y,d.x),hands=[gp.clone().addScaledVector(d,-.05).addScaledVector(n,-.09).add(V(0,0,.02)),gp.clone().addScaledVector(d,.36).addScaledVector(n,-.04).add(V(0,0,-.02))];
     this.arms.forEach((r,i)=>{const sh=T(0,.49,.24*r.s*this.k),h=hands[i];ik(sh,h,.3,.29,-1);K.z=.27*r.s;seg(r.u,sh,K);const kk=K.clone();seg(r.f,kk,V(E.x,E.y,h.z))});
     this.flash.visible=s.flash>0;if(s.flash>0){this.flash.rotation.x=Math.random()*6;this.flash.scale.setScalar(.7+Math.random()*.5)}
-    this.muzzle.set(s.x+(gp.x+d.x*1.15-d.y*.04)*s.face,s.y+gp.y+d.y*1.15+d.x*.04,.4);
-    const hb=this.head,tail=this.who==='juno';this.rope0(s.x+(tail?hb.position.x-.15:nk.x-.07)*s.face,s.y+(tail?hb.position.y+.1:nk.y),dt,time,s.face)}
+    this.muzzle.set(s.x+(gp.x+d.x*1.15-d.y*.04)*s.face,sy+(gp.y+d.y*1.15+d.x*.04)*up,.4);
+    const hb=this.head,tail=this.who==='juno';this.rope0(s.x+(tail?hb.position.x-.15:nk.x-.07)*s.face,sy+(tail?hb.position.y+.1:nk.y)*this.up,dt,time,s.face)}
   rope0(x,y,dt,time,face){const tail=this.who==='juno',r=this.rope,L=tail?.066:.115;if(this.reset){r.forEach((p,i)=>{p.x=p.px=x-face*i*L;p.y=p.py=y});this.reset=false}
     dt=Math.min(dt,1/50);r.forEach((p,i)=>{if(!i)return;const vx=(p.x-p.px)*.955,vy=(p.y-p.py)*.955;p.px=p.x;p.py=p.y;p.x+=vx+(-face*5-1.5+Math.sin(time*7+i*.7)*2.5)*dt*dt*3;p.y+=vy+((tail?-16:-5)+Math.sin(time*9-i*.9)*9)*dt*dt*1.6});
     for(let q=0;q<5;q++){r[0].x=x;r[0].y=y;for(let i=1;i<r.length;i++){const a=r[i-1],b=r[i],dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||.001,m=(d-L)/d*(i==1?1:.5);b.x-=dx*m;b.y-=dy*m;if(i>1){a.x+=dx*m;a.y+=dy*m}}}
@@ -96,7 +96,7 @@ export function makeCrawler(){const g=new THREE.Group();const b=part('crawl',p=>
 export function makeDrone(){const g=new THREE.Group();const b=part('drone',p=>{drone(p,V(0,0)).scale.x=-1});g.add(b);g.userData.anim=(dt,vx)=>{b.rotation.z+=(-vx*.05-b.rotation.z)*Math.min(1,dt*5)};return g}
 export function makeTurret(){const g=new THREE.Group();g.add(part('tb',p=>{for(let i=0;i<8;i++){const a=i/8*6.28;tube(p,HM.fl(),[V(0,.2),V(Math.cos(a)*.35,.18,Math.sin(a)*.35),V(Math.cos(a)*.7,-.02,Math.sin(a)*.6)],.09,.02,16,8)}tube(p,HM.fl(),[V(0,0),V(-.08,.4),V(0,.85)],.18,.11,20,12)}));
   const h=part('th',p=>{ball(p,HM.arm(),.27,V(0,0));ball(p,HM.gl(3),.15,V(.2,0));cyl(p,mat('#15131b'),V(0,0),V(.62,0),.08,.07)}),pet=[];h.position.set(0,.98,0);for(let i=0;i<8;i++){const a=i/8*6.28,q=part('tp'+i%2,p=>limb(p,i%2?HM.arm():HM.fl(),V(0,.2),V(.34,.3),.09,.008,.5)),r=new THREE.Group();r.rotation.x=a;r.add(q);h.add(r);pet.push(q)}g.add(h);
-  g.userData.anim=(dt,vx,e)=>{h.rotation.z=e.ang??0;const o=e.open??0;for(const q of pet)q.rotation.z=-.55+.95*o};return g}
+  g.userData.anim=(dt,vx,e)=>{h.rotation.z=(e.ang??0)*(e.flip?-1:1);const o=e.open??0;for(const q of pet)q.rotation.z=-.55+.95*o};return g}
 export function makeShield(){const g=makeHusk(),s=part('shield',p=>{const A=mat('#4d5668',{metal:.7,rough:.35,grime:.8,scale:3,rim:1});box(p,A,.1,1.5,.75,V(0,0),0,.05);box(p,HM.fl(),.08,1.2,.5,V(.06,0),0,.04);for(const y of[-.5,0,.5])box(p,A,.12,.12,.8,V(.05,y),0,.03);box(p,mat('#002',{glow:'#5fc8ff',gi:2.4}),.05,.7,.06,V(.12,0,.3),0,.02);for(const z of[-.3,.3])limb(p,HM.bone(),V(.05,.65,z),V(.2,1,z),.05,.005)});s.position.set(.92,.86,.1);g.add(s);g.userData.shield=s;return g}
 export function makeGnat(){const g=new THREE.Group(),b=part('gnat',p=>{ball(p,HM.arm(),.17,V(0,0),1.3,.85,.9);ball(p,HM.gl(4),.1,V(.17,0),.8,1,1);limb(p,HM.bone(),V(-.1,0),V(-.42,.04),.06,.004);for(const s of[1,-1])limb(p,HM.fl(),V(.02,.08,.06*s),V(-.2,.34,.34*s),.05,.01,.4)});g.add(b);let t=Math.random()*9;g.userData.anim=(dt,vx,e)=>{t+=dt*34;b.rotation.x=Math.sin(t)*.35;b.rotation.z=(e.ang||0)};return g}
 export function makeSpitter(){const g=new THREE.Group();g.add(part('sb',p=>{for(let i=0;i<9;i++){const a=i/9*6.28;tube(p,HM.fl(),[V(0,.15),V(Math.cos(a)*.4,.22,Math.sin(a)*.4),V(Math.cos(a)*.85,-.02,Math.sin(a)*.7)],.11,.02,16,8)}ball(p,HM.fl(),.42,V(0,.42),1.1,.95,1);for(let i=0;i<5;i++)ball(p,HM.gl(2.2),.07,V(Math.cos(i*1.3)*.36,.4+.12*Math.sin(i*2),.32))}));

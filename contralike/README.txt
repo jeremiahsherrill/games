@@ -15,6 +15,7 @@ The source is in the "source" folder. The easiest files to change are:
   express.js  stage 3, the Express: the same, plus low beams and tunnels
   canopy.js   stage 4, the Canopy: the same, plus mushrooms and thorn walls
   undercity.js stage 5, the Undercity: the same, plus lamps and live cables
+  root.js     stage 6, the Root: the same, plus gravity fields and thorns
   game.js     weapons, enemy behaviour and rules
 play.html is built from these files, so changing them does not change play.html
 until it is rebuilt.
