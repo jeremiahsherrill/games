@@ -17,6 +17,7 @@ export const CANOPY={name:'the Canopy',short:'Canopy',cleared:'Canopy cleared',e
  // solid trunks: [x0, x1, y0, y1]
  walls:[[57.3,59.2,-9,B-.15],[39.2,41,5,31],[115.3,117.2,15,C-.15],[98,99.9,B+5,55]],
  climbs:[{x0:41.2,x1:57.3,y0:0,top:B,cam:49.3},{x0:100,x1:115.3,y0:B,top:C,cam:107.6}],
+ chase:{up:true,x0:99.9,x1:115.3,at:B+5.5,to:C,speed:.95},
  // mushrooms that throw you upward: [x, y, speed]
  springs:[[26.4,-.3,21],[43,0,24.4],[54.8,11.5,23],[113.4,B,24.4],[102,35,24],[125,C,21],[145,C,21]],
  // thorn walls: [x, floor]

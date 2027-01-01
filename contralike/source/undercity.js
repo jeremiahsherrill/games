@@ -28,7 +28,7 @@ export const UNDERCITY={name:'the Undercity',short:'Undercity',cleared:'Undercit
  pickups:[['laser',11,3.6],['health',31,3.5],['flame',45,3.4],['health',68,-2.3],['spread',73.6,-12.4],['health',86,B+3.6],['homing',106,B+3.5],['health',127,B+3.7],['laser',142.2,B+3.4],['health',156,B+3.6],['flame',175,C+10.9],['spread',191,C+3.6],['health',204,C+.9]],
  barrels:[[12.6,0],[33.6,0],[53,-.3],[90.6,B],[97,B],[129.6,B],[165.4,B],[195,C]],
  // live cables in the floor: [x, floor height, height, seconds into the cycle]
- zap:true,jets:[[48.6,-.3,2.4,0],[50.6,-.3,2.4,.5],[52.6,-.3,2.4,1],[103,B,2.4,0],[110.6,B,2.6,1.5],[123,B,2.4,0],[158.8,B,2.6,0],[160.8,B,2.6,1.5],[187.6,C,2.4,.6]],
+ chase:{at:102.6,to:134.5,y:B,speed:2.2},zap:true,jets:[[48.6,-.3,2.4,0],[50.6,-.3,2.4,.5],[52.6,-.3,2.4,1],[103,B,2.4,0],[110.6,B,2.6,1.5],[123,B,2.4,0],[158.8,B,2.6,0],[160.8,B,2.6,1.5],[187.6,C,2.4,.6]],
  arenas:[{kind:'hunters',name:'The Hunters',oy:C,at:205.4,min:203,max:219.2,cam:211.1,back:204.2,far:25,cy:3.3}],
  base:(x,y)=>x<=60.3?0:x<=77.3?(y>-1?0:B):x<=170.3?B:x<=184.3?(y>B-1?B:C):C,
  fog:['#04070e',16,52],rim:['#22344e',.3,.8,-.2],sun:['#6f8fc8',.16,-5,22,6],sky:['#33507a','#10241c',.3],fill:['#8fb4ff',.12,-5,5,14],build};
