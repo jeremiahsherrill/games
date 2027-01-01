@@ -166,7 +166,10 @@ function start(keep){heroes.forEach(h=>h.g.rotation.y=0);document.activeElement?
 function togglePause(){if(mode==='play')mode='pause';else if(mode==='pause')mode='play';else return;snd.pause(mode==='pause');show()}
 function setMute(){$('mute').textContent=snd.mute()?'Sound off':'Sound on'}
 function show(){$('pbtn').hidden=mode!=='play';for(const i of['title','select','pause','over','win'])$(i).hidden=mode!==i;$('hud').hidden=mode==='title'||mode==='select';document.body.classList.toggle('playing',mode==='play')}
-document.querySelectorAll('[data-go]').forEach(b=>b.onclick=begin);document.querySelectorAll('[data-stage]').forEach(b=>b.onclick=()=>{pickStage(+b.dataset.stage);snd.sfx('pick')});$('next').onclick=onward;document.querySelectorAll('[data-pick]').forEach(b=>b.onclick=toSelect);$('resume').onclick=togglePause;$('mute').onclick=()=>{setMute();$('mute').blur()};$('pbtn').onclick=()=>{togglePause();$('pbtn').blur()};
+document.querySelectorAll('[data-go]').forEach(b=>b.onclick=begin);document.querySelectorAll('[data-stage]').forEach(b=>b.onclick=()=>{pickStage(+b.dataset.stage);snd.sfx('pick')});$('next').onclick=onward;document.querySelectorAll('[data-pick]').forEach(b=>b.onclick=toSelect);$('resume').onclick=togglePause;{const f=$('full'),root=document.documentElement,at=()=>document.fullscreenElement||document.webkitFullscreenElement;f.hidden=!(document.fullscreenEnabled||document.webkitFullscreenEnabled);
+  f.onclick=()=>{f.blur();try{const r=at()?(document.exitFullscreen||document.webkitExitFullscreen).call(document):(root.requestFullscreen||root.webkitRequestFullscreen).call(root);r?.catch?.(()=>{})}catch{}};
+  const upd=()=>{const on=!!at();f.classList.toggle('on',on);f.title=on?'Leave full screen':'Full screen';f.setAttribute('aria-label',f.title)};for(const n of['fullscreenchange','webkitfullscreenchange'])document.addEventListener(n,upd)}
+$('mute').onclick=()=>{setMute();$('mute').blur()};$('pbtn').onclick=()=>{togglePause();$('pbtn').blur()};
 
 // ---- helpers ----
 function floorAt(x,y0,y1,hw,thru){let f=null;const test=([a,b,y],plat)=>{if(x+hw>a&&x-hw<b&&y0>=y-.001&&y1<=y&&!(plat&&thru===y)&&(f===null||y>f))f=y};for(const g of GROUND)test(g);for(const p of PLATS)test(p,true);return f}
