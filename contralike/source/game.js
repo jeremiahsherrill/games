@@ -128,7 +128,7 @@ function darkRender(dt){if(!L.dark||mode==='select'||mode==='title'){if(L.dark){
   const a=aimW();let n=null,d=13;L.lamps.forEach(([x,y],i)=>{const q=Math.hypot(x-camX,(y-camY-1)*.8);if(lampOn[i]&&q<d){d=q;n={x,y}}});if(bossLamp)n={x:arena.cam,y:arena.oy+6,i:190};night.set(P,a,n,!P.dead,dt);stage.beam.visible=!P.dead;stage.beam.position.set(P.x+Math.cos(a)*.9,P.y+(P.prone?.35:1.3)+Math.sin(a)*.9,.25);stage.beam.rotation.z=a}
 // the Root: gravity fields. P.y is always the lowest point of the body, so on the ceiling the feet are at P.y + BODY
 const BODY=1.7,cyc=z=>z[4]?((time+z[5])%z[4])/z[4]:.25,pull=z=>cyc(z)<.5?-1:1,warnF=z=>z[4]&&(cyc(z)*2%1)*z[4]/2>z[4]/2-.8?1:0;
-function gravAt(){if(boss?.grav)return boss.grav;const z=L.flips?.find(z=>P.x>z[0]&&P.x<z[1]&&P.y+.85>z[2]&&P.y+.85<z[3]);return z?pull(z):1}
+function gravAt(){if(boss?.grav)return boss.grav;const z=L.flips?.find(z=>P.x>z[0]&&P.x<z[1]&&P.y+.85>z[2]&&P.y+.85<z[3]+20);return z?pull(z):1}
 function roofAt(x,y0,y1){let f=null;for(const[a,b,y]of L.roofs||[])if(x+.16>a&&x-.16<b&&y0<=y+.001&&y1>=y&&(f===null||y<f))f=y;return f}
 function rootStep(dt){if(!L.flips)return;if(!P.dead)for(const[a,b,y0,y1]of L.spikes)if(P.x>a-.1&&P.x<b+.1&&P.y<y1-.12&&P.y+(P.prone?.5:1.55)>y0+.12)hurtPlayer();
   L.flips.forEach((z,i)=>{if(z[4]&&P.x>z[0]-3&&P.x<z[1]+3&&Math.abs(P.y-z[3])<20){const w=warnF(z);if(w&&!stage.fields[i].w)snd.sfx('charge');stage.fields[i].w=w;if(!stats.pulse){stats.pulse=1;tip('This field keeps turning over. It flickers first')}}})}
